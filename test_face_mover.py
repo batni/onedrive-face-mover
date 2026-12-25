@@ -114,6 +114,33 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(rows["bbbbbb"]["path"], "Pics/Trip/two.HEIC")
         self.assertEqual(fake.items, before)
 
+    def test_stopped_scan_resumes_and_keeps_edits(self):
+        import numpy as np
+
+        fake, drive = sample_drive()
+
+        class Stops(FakeEngine):
+            def decode(self, data):
+                if data == b"0.4":  # the photo in the subfolder, checked last
+                    raise KeyboardInterrupt
+                return data
+
+        with self.assertRaises(KeyboardInterrupt):
+            fm.scan(drive, Stops(), [np.array([1.0])], ["Pics"], self.report, 0.45, 0.35)
+        edited = Path(self.report).read_text().replace("yes,", "no,").rstrip()
+        Path(self.report).write_text(edited)
+
+        self.assertEqual(self.scan(drive), (1, 1, 0))
+        rows = fm.read_rows(self.report)
+        self.assertEqual([(r["id"], r["move"]) for r in rows], [("aaaaaa", "no"), ("bbbbbb", "no")])
+        self.assertEqual(self.scan(drive), (0, 0, 0))
+
+    def test_deleting_the_report_starts_again(self):
+        fake, drive = sample_drive()
+        self.scan(drive)
+        os.remove(self.report)
+        self.assertEqual(self.scan(drive), (3, 2, 0))
+
     def test_move_takes_only_yes_rows_and_undo_restores_them(self):
         fake, drive = sample_drive()
         self.scan(drive)

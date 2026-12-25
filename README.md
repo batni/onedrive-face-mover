@@ -7,6 +7,8 @@ Find one person's photos in your personal OneDrive and move them to another fold
 - `scan` only writes a report. Nothing moves until you review it and run `move`.
 - Moves happen inside OneDrive (nothing is re-uploaded), and `undo` puts them back.
 
+![How it works](docs/architecture.svg)
+
 ## Setup
 
 Needs Python 3.10 to 3.13 and about 300 MB for the face model, downloaded on first run.
@@ -39,6 +41,11 @@ The sign-in is kept in your system keychain; `python face_mover.py sign-out` rem
 ```bash
 python face_mover.py scan --faces faces --folder Pictures
 ```
+
+The scan goes one folder at a time and saves after every photo. Stop it with Ctrl+C whenever you like;
+running the same command again carries on where it left off, keeping your edits to the report. It also
+picks up photos added since. After changing the reference photos or thresholds, add `--restart` to check
+everything again (this replaces the report).
 
 3. Open `matches.csv`. `yes` rows are confident matches; `no` rows are possible ones. Each has a link to view the photo in OneDrive. Change the `move` column as needed.
 4. Move them. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.

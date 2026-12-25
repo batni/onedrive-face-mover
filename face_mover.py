@@ -130,17 +130,20 @@ class OneDrive:
         return item
 
     def images(self, folder_id, prefix=""):
-        """Yield (path, item) for every image below a folder."""
+        """Yield (path, item) for every image below a folder, one folder at a time."""
+        subfolders = []
         url = f"/me/drive/items/{folder_id}/children?$top=200&$select=id,name,folder,file,webUrl"
         while url:
             page = self.request("GET", url).json()
             for item in page.get("value", []):
                 path = f"{prefix}/{item['name']}"
                 if "folder" in item:
-                    yield from self.images(item["id"], path)
+                    subfolders.append((item["id"], path))
                 elif "file" in item and Path(item["name"]).suffix.lower() in IMAGE_EXTENSIONS:
                     yield path, item
             url = page.get("@odata.nextLink")
+        for subfolder_id, path in subfolders:
+            yield from self.images(subfolder_id, path)
 
     def picture(self, item_id):
         """Return a large JPEG rendering of a photo (works for HEIC too)."""
@@ -233,13 +236,48 @@ def load_references(engine, folder):
     return references
 
 
-def scan(drive, engine, references, folders, report, threshold, maybe):
+def progress_file(report):
+    return f"{report}.done"
+
+
+def resume_state(report, restart=False):
+    """Return the IDs already checked. A missing report means start again."""
+    done = progress_file(report)
+    if restart or not os.path.exists(report):
+        for file in (report, done):
+            if os.path.exists(file):
+                os.remove(file)
+        return set()
+    checked = {row["id"] for row in read_rows(report)}
+    if os.path.exists(done):
+        checked.update(Path(done).read_text(encoding="utf-8").split())
+    return checked
+
+
+def scan(drive, engine, references, folders, report, threshold, maybe, restart=False):
+    """Check photos folder by folder, saving after each one so a stopped scan can resume."""
+    done = resume_state(report, restart)
+    if done:
+        print(f"Resuming: {len(done)} photos were already checked.")
+    else:
+        with open(report, "w", newline="", encoding="utf-8") as handle:
+            csv.DictWriter(handle, fieldnames=REPORT_FIELDS).writeheader()
+    # A spreadsheet editor may save without a final newline.
+    needs_newline = not Path(report).read_bytes().endswith(b"\n")
     checked = listed = failed = 0
-    with open(report, "w", newline="", encoding="utf-8") as handle:
+    current = None
+    with open(report, "a", newline="", encoding="utf-8") as handle, \
+            open(progress_file(report), "a", encoding="utf-8") as progress:
+        if needs_newline:
+            handle.write("\n")
         writer = csv.DictWriter(handle, fieldnames=REPORT_FIELDS)
-        writer.writeheader()
         for folder in folders:
             for path, item in drive.images(drive.folder(folder)["id"], folder.strip("/")):
+                if item["id"] in done:
+                    continue
+                if path.rpartition("/")[0] != current:
+                    current = path.rpartition("/")[0]
+                    print(f"Folder: {current or '/'}", flush=True)
                 try:
                     image = engine.decode(drive.picture(item["id"]))
                     if image is None:
@@ -256,6 +294,9 @@ def scan(drive, engine, references, folders, report, threshold, maybe):
                     writer.writerow({"move": answer, "score": f"{score:.3f}", "path": spreadsheet_safe(path),
                                      "link": item.get("webUrl", ""), "id": item["id"]})
                     handle.flush()
+                progress.write(item["id"] + "\n")
+                progress.flush()
+                done.add(item["id"])
                 if checked % 25 == 0:
                     print(f"  checked {checked}, listed {listed}", flush=True)
     return checked, listed, failed
@@ -316,6 +357,7 @@ def parse_args(argv=None):
     find.add_argument("--faces", required=True, help="local folder with photos of the person")
     find.add_argument("--folder", required=True, action="append", help="OneDrive folder to search (repeatable)")
     find.add_argument("--report", default="matches.csv")
+    find.add_argument("--restart", action="store_true", help="forget saved progress and check everything again")
     find.add_argument("--threshold", type=float, default=0.45, help="similarity to mark 'yes' (default 0.45)")
     find.add_argument("--maybe", type=float, default=0.35, help="similarity to list for review (default 0.35)")
 
@@ -351,8 +393,11 @@ def main(argv=None):
         references = load_references(engine, args.faces)
         print(f"Using {len(references)} reference face(s).")
         drive.sign_in()
-        checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
-                                       args.threshold, args.maybe)
+        try:
+            checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
+                                           args.threshold, args.maybe, args.restart)
+        except KeyboardInterrupt:
+            sys.exit("\nStopped. Progress is saved; run the same command to carry on.")
         print(f"Checked {checked} photos, listed {listed}, could not check {failed}.")
         print(f"Review {args.report}, set the 'move' column to yes or no, then run: move --to <folder>")
 

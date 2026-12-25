@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+<title>onedrive-face-mover architecture</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
+<rect width="1200" height="760" fill="#ffffff"/>
+<text x="30" y="44" font-size="26" fill="#0f172a" font-weight="700" text-anchor="start">onedrive-face-mover</text>
+<text x="30" y="68" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Find one person’s photos in OneDrive and move them, with face recognition on your own computer</text>
+<rect x="30" y="90" width="730" height="640" rx="18" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="50" y="115" font-size="12" fill="#64748b" font-weight="700" text-anchor="start">YOUR COMPUTER</text>
+<rect x="850" y="90" width="320" height="640" rx="18" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="870" y="115" font-size="12" fill="#2563eb" font-weight="700" text-anchor="start">MICROSOFT CLOUD</text>
+<rect x="60" y="130" width="190" height="100" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="155.0" y="164.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Reference photos</text>
+<text x="155.0" y="184.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">faces/ folder</text>
+<text x="155.0" y="202.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">a few shots of the person</text>
+<rect x="330" y="130" width="260" height="100" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="460.0" y="164.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Face engine</text>
+<text x="460.0" y="184.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">InsightFace buffalo_l, on CPU</text>
+<text x="460.0" y="202.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">detect faces, compare them</text>
+<rect x="330" y="300" width="260" height="140" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+<text x="460.0" y="345.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">face_mover.py</text>
+<text x="460.0" y="365.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">scan: find matches</text>
+<text x="460.0" y="383.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">move: move approved photos</text>
+<text x="460.0" y="401.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">undo: put them back</text>
+<rect x="60" y="320" width="190" height="100" rx="12" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="155.0" y="363.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">System keychain</text>
+<text x="155.0" y="383.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">sign-in token</text>
+<rect x="60" y="540" width="190" height="90" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="155.0" y="569.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">You</text>
+<text x="155.0" y="589.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">check each match,</text>
+<text x="155.0" y="607.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">set yes or no</text>
+<rect x="330" y="540" width="260" height="90" rx="12" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="460.0" y="578.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">matches.csv</text>
+<text x="460.0" y="598.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">score, path, link, move yes/no</text>
+<rect x="610" y="540" width="130" height="90" rx="12" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="675.0" y="578.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">moved.csv</text>
+<text x="675.0" y="598.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">undo log</text>
+<rect x="880" y="130" width="260" height="90" rx="12" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1010.0" y="168.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Microsoft sign-in</text>
+<text x="1010.0" y="188.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">device code flow</text>
+<rect x="880" y="300" width="260" height="140" rx="12" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1010.0" y="354.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Microsoft Graph API</text>
+<text x="1010.0" y="374.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">Files.ReadWrite</text>
+<text x="1010.0" y="392.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">list, previews, move</text>
+<rect x="880" y="500" width="260" height="70" rx="12" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1010.0" y="528.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Folder being scanned</text>
+<text x="1010.0" y="548.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">for example Pictures</text>
+<rect x="880" y="640" width="260" height="70" rx="12" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1010.0" y="668.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Destination folder</text>
+<text x="1010.0" y="688.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">for example Archive</text>
+<path d="M250 180H328" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<path d="M460 298V232" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="470" y="262" font-size="12" fill="#475569" font-weight="400" text-anchor="start">photos in memory ↓ ↑ scores</text>
+<path d="M328 370H252" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M590 320H720V175H878" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="728" y="250" font-size="12" fill="#475569" font-weight="400" text-anchor="start">sign in</text>
+<path d="M878 355H592" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="675" y="346" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">list and fetch photos</text>
+<path d="M590 400H878" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="675" y="391" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">move (only on “move”)</text>
+<path d="M410 440V538" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="402" y="494" font-size="12" fill="#475569" font-weight="400" text-anchor="end">scan writes</text>
+<path d="M490 538V442" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="498" y="520" font-size="12" fill="#475569" font-weight="400" text-anchor="start">move reads</text>
+<path d="M250 585H328" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M560 440V480H675V538" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="683" y="510" font-size="12" fill="#475569" font-weight="400" text-anchor="start">records</text>
+<path d="M1010 440V498" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M1010 570V638" fill="none" stroke="#475569" stroke-width="1.7" marker-end="url(#a)"/>
+<text x="1020" y="609" font-size="12" fill="#475569" font-weight="400" text-anchor="start">moved inside OneDrive</text>
+<rect x="60" y="660" width="680" height="46" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+<text x="400" y="688" font-size="13.5" fill="#065f46" font-weight="600" text-anchor="middle">OneDrive photos are never written to disk. No photo or face data goes to any other service.</text>
+</svg>
