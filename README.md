@@ -47,6 +47,11 @@ running the same command again carries on where it left off, keeping your edits 
 picks up photos added since. After changing the reference photos or thresholds, add `--restart` to check
 everything again (this replaces the report).
 
+**Learning from what you moved:** add `--learn-from "Set aside" --restart` to a later scan. Faces there that
+match your original photos become extra examples, which can find other years or angles. Nothing is saved
+and the model is not retrained. A wrongly approved photo can pull in more of the wrong person, so review
+the report each time.
+
 3. Open `matches.csv`. `yes` rows are confident matches; `no` rows are possible ones. Each has a link to view the photo in OneDrive. Change the `move` column as needed.
 4. Move them. Their folders are recreated inside the destination, so `Pictures/Trip/a.jpg` becomes\n   `Set aside/Pictures/Trip/a.jpg`. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
 

@@ -174,6 +174,23 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(drive.folder("Pics")["id"], "pics")
         self.assertEqual(len(calls), 2)
 
+    def test_learns_only_faces_close_to_the_originals(self):
+        import numpy as np
+
+        fake, drive = sample_drive()
+        fake.add("arch", "Archive", "root", folder=True)
+        fake.add("group1", "group.jpg", "arch", data=b"group")
+        fake.add("other1", "other.jpg", "arch", data=b"other")
+        near, friend, chain = np.array([0.6, 0.8]), np.array([0.0, 1.0]), np.array([0.2, 0.98])
+
+        class Faces(FakeEngine):
+            def embeddings(self, image):
+                return [friend, near] if image == b"group" else [chain]
+
+        learned = fm.learn(drive, Faces(), [np.array([1.0, 0.0])], ["Archive", "Missing"], 0.45)
+        # "chain" resembles the learned face but not the original, so it is left out.
+        self.assertEqual([list(face) for face in learned], [list(near)])
+
     def test_token_is_only_sent_to_microsoft_graph(self):
         fake, drive = sample_drive()
         for url in ("https://example.com/next", "http://graph.microsoft.com/v1.0/me",

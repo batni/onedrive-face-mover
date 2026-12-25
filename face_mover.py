@@ -318,6 +318,37 @@ def unchecked(drive, folders, done):
                 yield path, item
 
 
+def learn(drive, engine, originals, folders, threshold, workers=8):
+    """Return extra example faces from photos already set aside.
+
+    Only a face that matches one of the original references is kept, so other people in a group
+    photo are not learned, and learned faces are never used to accept further learned faces.
+    """
+    learned = []
+    for folder in folders:
+        try:
+            folder_id = drive.folder(folder)["id"]
+        except GraphError as error:
+            if error.status != 404:
+                raise
+            print(f"Nothing to learn yet: there is no folder '{folder}'.")
+            continue
+        for path, _, download in fetch_ahead(drive, drive.images(folder_id, folder.strip("/")), workers):
+            try:
+                image = engine.decode(download.result())
+                if image is None:
+                    raise ValueError("could not read image")
+                faces = engine.embeddings(image)
+            except (GraphError, ValueError, requests.RequestException) as error:
+                print(f"  could not learn from {path}: {error}")
+                continue
+            if faces:
+                closest = max(faces, key=lambda face: best_score(originals, [face]))
+                if best_score(originals, [closest]) >= threshold:
+                    learned.append(closest)
+    return learned
+
+
 def scan(drive, engine, references, folders, report, threshold, maybe, restart=False, workers=8):
     """Check photos folder by folder, saving after each one so a stopped scan can resume."""
     done = resume_state(report, restart)
@@ -429,6 +460,8 @@ def parse_args(argv=None):
     find = commands.add_parser("scan", help="list matching photos in a report; changes nothing")
     find.add_argument("--faces", required=True, help="local folder with photos of the person")
     find.add_argument("--folder", required=True, action="append", help="OneDrive folder to search (repeatable)")
+    find.add_argument("--learn-from", action="append", default=[], metavar="FOLDER",
+                      help="OneDrive folder of photos already set aside, used as extra examples (repeatable)")
     find.add_argument("--report", default="matches.csv")
     find.add_argument("--workers", type=int, default=8, choices=range(1, 17), metavar="1-16",
                       help="photos to download at once (default 8)")
@@ -470,6 +503,10 @@ def main(argv=None):
         print(f"Using {len(references)} reference face(s).")
         drive.sign_in()
         try:
+            if args.learn_from:
+                extra = learn(drive, engine, references, args.learn_from, args.threshold, args.workers)
+                print(f"Learned {len(extra)} more example face(s).")
+                references = references + extra
             checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
                                            args.threshold, args.maybe, args.restart, args.workers)
         except KeyboardInterrupt:
