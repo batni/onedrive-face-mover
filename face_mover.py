@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Find one person's photos in a personal OneDrive and move them to another folder.
+
+Face recognition runs on this computer. Photos are held in memory while they are
+checked and are never written to disk.
+"""
+import argparse
+import csv
+import os
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+
+GRAPH = "https://graph.microsoft.com/v1.0"
+SCOPE = "Files.ReadWrite offline_access"
+KEYRING = "onedrive-face-mover"
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
+REPORT_FIELDS = ["move", "score", "path", "link", "id"]
+UNDO_FIELDS = ["id", "parent_id", "name"]
+
+
+class GraphError(Exception):
+    def __init__(self, response):
+        super().__init__(f"OneDrive error {response.status_code}: {response.text[:300]}")
+        self.status = response.status_code
+
+
+class OneDrive:
+    def __init__(self, client_id, tenant="consumers", session=None):
+        self.client_id = client_id
+        self.auth = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0"
+        self.http = session or requests.Session()
+        self.token = None
+
+    # Sign-in (device code flow)
+
+    def _token_request(self, data):
+        response = self.http.post(f"{self.auth}/token", data={"client_id": self.client_id, **data}, timeout=30)
+        return response.json()
+
+    def _accept(self, body):
+        import keyring
+
+        self.token = body["access_token"]
+        if "refresh_token" in body:
+            keyring.set_password(KEYRING, self.client_id, body["refresh_token"])
+
+    def sign_in(self):
+        import keyring
+
+        saved = keyring.get_password(KEYRING, self.client_id)
+        if saved:
+            body = self._token_request({"grant_type": "refresh_token", "refresh_token": saved, "scope": SCOPE})
+            if "access_token" in body:
+                return self._accept(body)
+
+        code = self.http.post(f"{self.auth}/devicecode",
+                              data={"client_id": self.client_id, "scope": SCOPE}, timeout=30).json()
+        if "device_code" not in code:
+            sys.exit(f"Sign-in failed: {code.get('error_description', code)}")
+        print(code["message"], flush=True)
+
+        interval = code.get("interval", 5)
+        deadline = time.time() + code.get("expires_in", 900)
+        while time.time() < deadline:
+            time.sleep(interval)
+            body = self._token_request({"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                                        "device_code": code["device_code"]})
+            if "access_token" in body:
+                return self._accept(body)
+            if body.get("error") == "slow_down":
+                interval += 5
+            elif body.get("error") != "authorization_pending":
+                sys.exit(f"Sign-in failed: {body.get('error_description', body)}")
+        sys.exit("Sign-in timed out.")
+
+    def sign_out(self):
+        import keyring
+
+        if keyring.get_password(KEYRING, self.client_id):
+            keyring.delete_password(KEYRING, self.client_id)
+
+    # Graph requests
+
+    def request(self, method, url, **kwargs):
+        if not url.startswith("https://"):
+            url = GRAPH + url
+        refreshed = False
+        for attempt in range(5):
+            response = self.http.request(method, url, headers={"Authorization": f"Bearer {self.token}"},
+                                         timeout=120, **kwargs)
+            if response.status_code == 401 and not refreshed:
+                refreshed = True
+                self.sign_in()
+            elif response.status_code in (429, 502, 503, 504):
+                time.sleep(int(response.headers.get("Retry-After", 2 ** attempt)))
+            else:
+                break
+        if response.status_code >= 400:
+            raise GraphError(response)
+        return response
+
+    @staticmethod
+    def _by_path(path):
+        path = path.strip("/")
+        return f"/me/drive/root:/{quote(path)}" if path else "/me/drive/root"
+
+    def folder(self, path):
+        item = self.request("GET", self._by_path(path)).json()
+        if "folder" not in item:
+            sys.exit(f"Not a folder: {path}")
+        return item
+
+    def ensure_folder(self, path):
+        """Return the folder at path, creating any missing part of it."""
+        parts = [p for p in path.split("/") if p]
+        item = self.folder("")
+        for depth, name in enumerate(parts):
+            current = "/".join(parts[:depth + 1])
+            try:
+                item = self.folder(current)
+            except GraphError as error:
+                if error.status != 404:
+                    raise
+                item = self.request("POST", f"/me/drive/items/{item['id']}/children", json={
+                    "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail"}).json()
+        return item
+
+    def images(self, folder_id, prefix=""):
+        """Yield (path, item) for every image below a folder."""
+        url = f"/me/drive/items/{folder_id}/children?$top=200&$select=id,name,folder,file,webUrl"
+        while url:
+            page = self.request("GET", url).json()
+            for item in page.get("value", []):
+                path = f"{prefix}/{item['name']}"
+                if "folder" in item:
+                    yield from self.images(item["id"], path)
+                elif "file" in item and Path(item["name"]).suffix.lower() in IMAGE_EXTENSIONS:
+                    yield path, item
+            url = page.get("@odata.nextLink")
+
+    def picture(self, item_id):
+        """Return a large JPEG rendering of a photo (works for HEIC too)."""
+        try:
+            return self.request("GET", f"/me/drive/items/{item_id}/thumbnails/0/c1600x1600/content").content
+        except GraphError as error:
+            if error.status != 404:
+                raise
+            return self.request("GET", f"/me/drive/items/{item_id}/content").content
+
+    def item(self, item_id):
+        return self.request("GET", f"/me/drive/items/{item_id}?$select=id,name,parentReference").json()
+
+    def move(self, item_id, parent_id, name):
+        """Move an item on the server. Renames it if the name is already taken."""
+        url = f"/me/drive/items/{item_id}"
+        body = {"parentReference": {"id": parent_id}, "name": name}
+        try:
+            self.request("PATCH", url, json=body)
+        except GraphError as error:
+            if error.status != 409:
+                raise
+            stem, suffix = os.path.splitext(name)
+            self.request("PATCH", url, json={**body, "name": f"{stem} ({item_id[-6:]}){suffix}"})
+
+
+class FaceEngine:
+    def __init__(self, model="buffalo_l"):
+        from insightface.app import FaceAnalysis
+
+        self.app = FaceAnalysis(name=model, allowed_modules=["detection", "recognition"],
+                                providers=["CPUExecutionProvider"])
+        self.app.prepare(ctx_id=-1, det_size=(640, 640))
+
+    @staticmethod
+    def decode(data):
+        import cv2
+        import numpy as np
+
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+    def faces(self, image):
+        """Return the faces in an image, largest first."""
+        def area(face):
+            left, top, right, bottom = face.bbox
+            return (right - left) * (bottom - top)
+
+        return sorted(self.app.get(image), key=area, reverse=True)
+
+    def embeddings(self, image):
+        return [face.normed_embedding for face in self.faces(image)]
+
+
+def best_score(references, embeddings):
+    """Highest cosine similarity between any reference face and any face in a photo."""
+    return max((float(ref @ face) for ref in references for face in embeddings), default=0.0)
+
+
+def decide(score, threshold, maybe):
+    """'yes' will be moved, 'no' is listed for a manual look, None is not listed."""
+    if score >= threshold:
+        return "yes"
+    return "no" if score >= maybe else None
+
+
+def is_inside(path, parent):
+    path, parent = path.strip("/").lower(), parent.strip("/").lower()
+    return parent == "" or path == parent or path.startswith(parent + "/")
+
+
+def spreadsheet_safe(text):
+    return "'" + text if text.startswith(("=", "+", "-", "@")) else text
+
+
+def load_references(engine, folder):
+    references = []
+    for file in sorted(Path(folder).iterdir()):
+        if file.suffix.lower() not in IMAGE_EXTENSIONS:
+            continue
+        image = engine.decode(file.read_bytes())
+        faces = [] if image is None else engine.faces(image)
+        if not faces:
+            print(f"  no usable face in {file.name}, skipped")
+            continue
+        if len(faces) > 1:
+            print(f"  {file.name} has {len(faces)} faces; using the largest. Crop it if that is the wrong person.")
+        references.append(faces[0].normed_embedding)
+    if not references:
+        sys.exit("No reference faces found. Use clear JPEG or PNG photos of the person.")
+    return references
+
+
+def scan(drive, engine, references, folders, report, threshold, maybe):
+    checked = listed = failed = 0
+    with open(report, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=REPORT_FIELDS)
+        writer.writeheader()
+        for folder in folders:
+            for path, item in drive.images(drive.folder(folder)["id"], folder.strip("/")):
+                try:
+                    image = engine.decode(drive.picture(item["id"]))
+                    if image is None:
+                        raise ValueError("could not read image")
+                    score = best_score(references, engine.embeddings(image))
+                except (GraphError, ValueError, requests.RequestException) as error:
+                    failed += 1
+                    print(f"  could not check {path}: {error}")
+                    continue
+                checked += 1
+                answer = decide(score, threshold, maybe)
+                if answer:
+                    listed += 1
+                    writer.writerow({"move": answer, "score": f"{score:.3f}", "path": spreadsheet_safe(path),
+                                     "link": item.get("webUrl", ""), "id": item["id"]})
+                    handle.flush()
+                if checked % 25 == 0:
+                    print(f"  checked {checked}, listed {listed}", flush=True)
+    return checked, listed, failed
+
+
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        return list(csv.DictReader(handle))
+
+
+def move_listed(drive, rows, destination, undo_log):
+    """Move the rows marked 'yes', recording where each one came from first."""
+    target = drive.ensure_folder(destination)
+    new_log = not os.path.exists(undo_log)
+    moved = failed = 0
+    with open(undo_log, "a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=UNDO_FIELDS)
+        if new_log:
+            writer.writeheader()
+        for row in rows:
+            if row["move"].strip().lower() != "yes":
+                continue
+            try:
+                item = drive.item(row["id"])
+                parent = item["parentReference"]["id"]
+                if parent == target["id"]:
+                    continue
+                writer.writerow({"id": item["id"], "parent_id": parent, "name": item["name"]})
+                handle.flush()
+                drive.move(item["id"], target["id"], item["name"])
+                moved += 1
+            except GraphError as error:
+                failed += 1
+                print(f"  could not move {row.get('path', row['id'])}: {error}")
+    return moved, failed
+
+
+def undo(drive, rows):
+    restored = failed = 0
+    for row in reversed(rows):
+        try:
+            drive.move(row["id"], row["parent_id"], row["name"])
+            restored += 1
+        except GraphError as error:
+            failed += 1
+            print(f"  could not restore {row['name']}: {error}")
+    return restored, failed
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--client-id", default=os.environ.get("ONEDRIVE_CLIENT_ID"),
+                        help="Microsoft app (client) ID, or set ONEDRIVE_CLIENT_ID")
+    parser.add_argument("--tenant", default="consumers", help="default: consumers (personal accounts)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    find = commands.add_parser("scan", help="list matching photos in a report; changes nothing")
+    find.add_argument("--faces", required=True, help="local folder with photos of the person")
+    find.add_argument("--folder", required=True, action="append", help="OneDrive folder to search (repeatable)")
+    find.add_argument("--report", default="matches.csv")
+    find.add_argument("--threshold", type=float, default=0.45, help="similarity to mark 'yes' (default 0.45)")
+    find.add_argument("--maybe", type=float, default=0.35, help="similarity to list for review (default 0.35)")
+
+    move = commands.add_parser("move", help="move the photos marked 'yes' in the report")
+    move.add_argument("--report", default="matches.csv")
+    move.add_argument("--to", required=True, help="destination OneDrive folder")
+    move.add_argument("--not-inside", action="append", default=[], help="refuse a destination inside this folder")
+    move.add_argument("--undo-log", default="moved.csv")
+    move.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+
+    back = commands.add_parser("undo", help="put moved photos back")
+    back.add_argument("--undo-log", default="moved.csv")
+
+    commands.add_parser("sign-out", help="forget the saved sign-in")
+
+    args = parser.parse_args(argv)
+    if not args.client_id:
+        parser.error("set --client-id or ONEDRIVE_CLIENT_ID (see README)")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    drive = OneDrive(args.client_id, args.tenant)
+
+    if args.command == "sign-out":
+        drive.sign_out()
+        print("Signed out.")
+        return
+
+    if args.command == "scan":
+        engine = FaceEngine()
+        references = load_references(engine, args.faces)
+        print(f"Using {len(references)} reference face(s).")
+        drive.sign_in()
+        checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
+                                       args.threshold, args.maybe)
+        print(f"Checked {checked} photos, listed {listed}, could not check {failed}.")
+        print(f"Review {args.report}, set the 'move' column to yes or no, then run: move --to <folder>")
+
+    elif args.command == "move":
+        rows = read_rows(args.report)
+        chosen = [row for row in rows if row["move"].strip().lower() == "yes"]
+        for folder in args.not_inside:
+            if is_inside(args.to, folder):
+                sys.exit(f"Destination '{args.to}' is inside '{folder}'. Choose a folder outside it.")
+        if not chosen:
+            sys.exit("Nothing is marked 'yes' in the report.")
+        if not args.yes and input(f"Move {len(chosen)} photo(s) to '{args.to}'? Type yes: ").strip() != "yes":
+            sys.exit("Nothing moved.")
+        drive.sign_in()
+        moved, failed = move_listed(drive, rows, args.to, args.undo_log)
+        print(f"Moved {moved}, failed {failed}. To reverse this: undo --undo-log {args.undo_log}")
+
+    else:
+        rows = read_rows(args.undo_log)
+        drive.sign_in()
+        restored, failed = undo(drive, rows)
+        print(f"Restored {restored}, failed {failed}.")
+        if not failed:
+            os.remove(args.undo_log)
+
+
+if __name__ == "__main__":
+    main()

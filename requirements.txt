@@ -1,0 +1,6 @@
+insightface==2.2
+onnxruntime
+numpy
+opencv-python-headless
+requests
+keyring

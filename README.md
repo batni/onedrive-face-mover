@@ -1,0 +1,78 @@
+# onedrive-face-mover
+
+Find one person's photos in your personal OneDrive and move them to another folder.
+
+- Face recognition runs **on your computer** (InsightFace). No photo or face data is sent to any other service.
+- Photos are held in memory while they are checked. **No copies are written to disk.**
+- `scan` only writes a report. Nothing moves until you review it and run `move`.
+- Moves happen inside OneDrive (nothing is re-uploaded), and `undo` puts them back.
+
+## Setup
+
+Needs Python 3.10 to 3.13 and about 300 MB for the face model, downloaded on first run.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### Register your own Microsoft app (free, once)
+
+1. Open <https://entra.microsoft.com> and go to **App registrations > New registration**.
+2. Supported account types: **Personal Microsoft accounts only**.
+3. Under **Authentication**, turn on **Allow public client flows**.
+4. Copy the **Application (client) ID**:
+
+```bash
+export ONEDRIVE_CLIENT_ID=your-client-id
+```
+
+The first run asks you to sign in with a code and to allow `Files.ReadWrite`, which is needed to move files.
+The sign-in is kept in your system keychain; `python face_mover.py sign-out` removes it.
+
+## Use
+
+1. Put a few clear photos of the person in a local folder, for example `faces/` (JPEG or PNG, different angles and years, ideally only them in each).
+2. Scan. Repeat `--folder` to search several folders; subfolders are included.
+
+```bash
+python face_mover.py scan --faces faces --folder Pictures
+```
+
+3. Open `matches.csv`. `yes` rows are confident matches; `no` rows are possible ones. Each has a link to view the photo in OneDrive. Change the `move` column as needed.
+4. Move them. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
+
+```bash
+python face_mover.py move --to "Set aside" --not-inside Pictures
+```
+
+5. Changed your mind?
+
+```bash
+python face_mover.py undo
+```
+
+`matches.csv` and `moved.csv` contain your file names and links. Keep them private and delete them when done.
+
+## Limits
+
+- Face matching makes mistakes. Side views, blur, small faces in group shots and large age gaps can be missed, and look-alikes can match. Review the report.
+- Photos where no face is visible are never matched. Videos are not checked.
+- Tune with `--threshold` (higher is stricter, default 0.45) and `--maybe` (default 0.35).
+- A large library takes a while: each photo is fetched and checked on the CPU.
+- Work or school accounts are not tested.
+
+## Tests
+
+```bash
+python -m unittest
+RUN_MODEL_TESTS=1 python -m unittest   # also runs the real face model
+```
+
+## Licence
+
+The code is MIT. The InsightFace model it downloads (`buffalo_l`) is released by its authors for
+**non-commercial research use only**; check their terms before using this for anything else.
+
+Use it on your own photo library, and follow the privacy laws that apply to face recognition where you live.
