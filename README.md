@@ -48,7 +48,7 @@ picks up photos added since. After changing the reference photos or thresholds, 
 everything again (this replaces the report).
 
 3. Open `matches.csv`. `yes` rows are confident matches; `no` rows are possible ones. Each has a link to view the photo in OneDrive. Change the `move` column as needed.
-4. Move them. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
+4. Move them. Their folders are recreated inside the destination, so `Pictures/Trip/a.jpg` becomes\n   `Set aside/Pictures/Trip/a.jpg`. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
 
 ```bash
 python face_mover.py move --to "Set aside" --not-inside Pictures

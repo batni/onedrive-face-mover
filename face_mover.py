@@ -14,7 +14,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -369,9 +369,16 @@ def read_rows(path):
         return list(csv.DictReader(handle))
 
 
+def folder_of(item):
+    """The item's folder, relative to the top of the drive, such as 'Pics/Trip'."""
+    return unquote(item["parentReference"]["path"].partition(":")[2]).strip("/")
+
+
 def move_listed(drive, rows, destination, undo_log):
-    """Move the rows marked 'yes', recording where each one came from first."""
-    target = drive.ensure_folder(destination)
+    """Move the rows marked 'yes' into destination, keeping their folders, and record where each came from."""
+    destination = destination.strip("/")
+    drive.ensure_folder(destination)
+    targets = {}
     new_log = not os.path.exists(undo_log)
     moved = failed = 0
     with open(undo_log, "a", newline="", encoding="utf-8") as handle:
@@ -384,11 +391,15 @@ def move_listed(drive, rows, destination, undo_log):
             try:
                 item = drive.item(row["id"])
                 parent = item["parentReference"]["id"]
-                if parent == target["id"]:
+                source = folder_of(item)
+                if is_inside(source, destination):
                     continue
+                path = f"{destination}/{source}".rstrip("/")
+                if path not in targets:
+                    targets[path] = drive.ensure_folder(path)["id"]
                 writer.writerow({"id": item["id"], "parent_id": parent, "name": item["name"]})
                 handle.flush()
-                drive.move(item["id"], target["id"], item["name"])
+                drive.move(item["id"], targets[path], item["name"])
                 moved += 1
             except GraphError as error:
                 failed += 1
@@ -427,7 +438,7 @@ def parse_args(argv=None):
 
     move = commands.add_parser("move", help="move the photos marked 'yes' in the report")
     move.add_argument("--report", default="matches.csv")
-    move.add_argument("--to", required=True, help="destination OneDrive folder")
+    move.add_argument("--to", required=True, help="destination OneDrive folder; source folders are recreated inside it")
     move.add_argument("--not-inside", action="append", default=[], help="refuse a destination inside this folder")
     move.add_argument("--undo-log", default="moved.csv")
     move.add_argument("--yes", action="store_true", help="do not ask for confirmation")

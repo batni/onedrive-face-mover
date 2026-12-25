@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import face_mover as fm
 
@@ -40,7 +40,13 @@ class FakeDrive:
         item = self.items[item_id]
         kind = "folder" if item["folder"] else "file"
         return {"id": item_id, "name": item["name"], kind: {}, "webUrl": f"https://example/{item_id}",
-                "parentReference": {"id": item["parent"]}}
+                "parentReference": {"id": item["parent"], "path": "/drive/root:" + self.path(item["parent"])}}
+
+    def path(self, item_id):
+        if item_id in (None, "root"):
+            return ""
+        item = self.items[item_id]
+        return self.path(item["parent"]) + "/" + quote(item["name"])
 
     def request(self, method, url, headers=None, timeout=None, json=None):
         path = url.replace(fm.GRAPH, "").split("?")[0]
@@ -60,7 +66,7 @@ class FakeDrive:
             self.items[item_id].update(parent=parent, name=name)
             return Response(200, self.view(item_id))
         if method == "POST":
-            new_id = "folder-" + json["name"]
+            new_id = f"{item_id}>{json['name']}"
             self.add(new_id, json["name"], item_id, folder=True)
             return Response(201, self.view(new_id))
         if rest == "children":
@@ -195,15 +201,28 @@ class ToolTest(unittest.TestCase):
         fake, drive = sample_drive()
         self.scan(drive)
         self.assertEqual(fm.move_listed(drive, fm.read_rows(self.report), "Archive/Private", self.log), (1, 0))
-        self.assertEqual(fake.items["aaaaaa"]["parent"], "folder-Private")
+        self.assertEqual(fake.path("aaaaaa"), "/Archive/Private/Pics/one.jpg")
         self.assertEqual(fake.items["bbbbbb"]["parent"], "trip")
         self.assertEqual(fm.undo(drive, fm.read_rows(self.log)), (1, 0))
         self.assertEqual(fake.items["aaaaaa"]["parent"], "pics")
 
+    def test_move_keeps_subfolders_and_is_safe_to_repeat(self):
+        fake, drive = sample_drive()
+        fake.add("ffffff", "four five.jpg", "trip", data=b"0.9")
+        self.scan(drive)
+        rows = fm.read_rows(self.report)
+        self.assertEqual(fm.move_listed(drive, rows, "Archive", self.log), (2, 0))
+        self.assertEqual(fake.path("aaaaaa"), "/Archive/Pics/one.jpg")
+        self.assertEqual(fake.path("ffffff"), "/Archive/Pics/Trip/four%20five.jpg")
+        self.assertEqual(fm.move_listed(drive, rows, "Archive", self.log), (0, 0))
+        fm.undo(drive, fm.read_rows(self.log))
+        self.assertEqual(fake.items["ffffff"]["parent"], "trip")
+
     def test_name_clash_renames_and_undo_restores_the_name(self):
         fake, drive = sample_drive()
         fake.add("private", "Private", "root", folder=True)
-        fake.add("eeeeee", "one.jpg", "private")
+        fake.add("oldpics", "Pics", "private", folder=True)
+        fake.add("eeeeee", "one.jpg", "oldpics")
         self.scan(drive)
         fm.move_listed(drive, fm.read_rows(self.report), "Private", self.log)
         self.assertEqual(fake.items["aaaaaa"]["name"], "one (aaaaaa).jpg")
