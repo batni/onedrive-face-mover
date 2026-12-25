@@ -3,8 +3,11 @@
 The face test uses the sample group photo that ships with InsightFace and is
 skipped unless RUN_MODEL_TESTS=1, because it downloads the model on first use.
 """
+import hashlib
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import unquote
@@ -134,6 +137,53 @@ class ToolTest(unittest.TestCase):
         rows = fm.read_rows(self.report)
         self.assertEqual([(r["id"], r["move"]) for r in rows], [("aaaaaa", "no"), ("bbbbbb", "no")])
         self.assertEqual(self.scan(drive), (0, 0, 0))
+
+    def test_downloads_run_together_and_results_stay_in_order(self):
+        fake, drive = sample_drive()
+        together = threading.Barrier(3, timeout=5)  # fails unless all three are in flight at once
+        picture = drive.picture
+
+        def slow(item_id):
+            together.wait()
+            time.sleep(0.05 if item_id == "aaaaaa" else 0)  # first finishes last
+            return picture(item_id)
+
+        drive.picture = slow
+        self.assertEqual(self.scan(drive), (3, 2, 0))
+        self.assertEqual([r["id"] for r in fm.read_rows(self.report)], ["aaaaaa", "bbbbbb"])
+
+    def test_waits_and_retries_when_throttled(self):
+        fake, drive = sample_drive()
+        real, calls = fake.request, []
+
+        def throttle_once(method, url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                response = Response(429)
+                response.headers = {"Retry-After": "0"}
+                return response
+            return real(method, url, **kwargs)
+
+        fake.request = throttle_once
+        self.assertEqual(drive.folder("Pics")["id"], "pics")
+        self.assertEqual(len(calls), 2)
+
+    def test_token_is_only_sent_to_microsoft_graph(self):
+        fake, drive = sample_drive()
+        for url in ("https://example.com/next", "http://graph.microsoft.com/v1.0/me",
+                    "https://graph.microsoft.com.example.com/v1.0/me"):
+            with self.assertRaises(ValueError):
+                drive.request("GET", url)
+
+    def test_changed_model_file_is_refused(self):
+        model = Path(self.directory.name) / "model"
+        model.mkdir()
+        (model / "a.onnx").write_bytes(b"good")
+        expected = {"a.onnx": hashlib.sha256(b"good").hexdigest()}
+        fm.verify_model(model, expected)
+        (model / "a.onnx").write_bytes(b"tampered")
+        with self.assertRaises(SystemExit):
+            fm.verify_model(model, expected)
 
     def test_deleting_the_report_starts_again(self):
         fake, drive = sample_drive()

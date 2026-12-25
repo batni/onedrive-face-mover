@@ -67,7 +67,7 @@ python face_mover.py undo
 - Face matching makes mistakes. Side views, blur, small faces in group shots and large age gaps can be missed, and look-alikes can match. Review the report.
 - Photos where no face is visible are never matched. Videos are not checked.
 - Tune with `--threshold` (higher is stricter, default 0.45) and `--maybe` (default 0.35).
-- A large library takes a while: each photo is fetched and checked on the CPU.
+- A large library takes hours. Eight photos are downloaded at once (`--workers`, 1 to 16); if OneDrive\n  asks it to slow down, every download waits. The scan prints its speed as it goes.
 - Work or school accounts are not tested.
 
 ## Tests
@@ -76,6 +76,33 @@ python face_mover.py undo
 python -m unittest
 RUN_MODEL_TESTS=1 python -m unittest   # also runs the real face model
 ```
+
+## Security
+
+- The only services contacted are Microsoft sign-in and Microsoft Graph, plus GitHub once to download the model.
+- The model files are checked against known SHA-256 hashes before they are loaded.
+- The access token is only sent to Microsoft Graph. The sign-in is stored in your system keychain.
+- Reports and undo logs are created readable by you only, and are ignored by git.
+- The tool asks for `Files.ReadWrite`, which covers **all** your OneDrive files, not just photos. Run
+  `sign-out` when you are done, and remove the app at <https://account.live.com/consent/Manage> to revoke it.
+- Direct dependencies are pinned. Check them with `pip-audit`.
+- Known: `pip-audit` reports CVE-2026-137940 in Pillow 13.0.0, an indirect dependency, with no fixed version
+  listed (checked December 2026). This tool decodes photos with OpenCV, not Pillow.
+
+## Model and credits
+
+Face detection and recognition are the work of the [InsightFace](https://github.com/deepinsight/insightface)
+project; this tool only calls them. It uses the `buffalo_l` model pack:
+
+| Step | Model |
+|---|---|
+| Find faces | SCRFD-10GF |
+| Recognise them | ResNet50 trained on WebFace600K with ArcFace loss |
+
+The authors publish 99.83% on the LFW benchmark for this pack. Expect worse on everyday photos.
+
+- J. Deng, J. Guo, N. Xue, S. Zafeiriou. *ArcFace: Additive Angular Margin Loss for Deep Face Recognition.* CVPR 2019.
+- J. Guo, J. Deng, A. Lattas, S. Zafeiriou. *Sample and Computation Redistribution for Efficient Face Detection.* ICLR 2022.
 
 ## Licence
 

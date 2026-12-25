@@ -6,9 +6,13 @@ checked and are never written to disk.
 """
 import argparse
 import csv
+import hashlib
 import os
 import sys
+import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,6 +24,15 @@ KEYRING = "onedrive-face-mover"
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".bmp", ".tif", ".tiff"}
 REPORT_FIELDS = ["move", "score", "path", "link", "id"]
 UNDO_FIELDS = ["id", "parent_id", "name"]
+MODEL = "buffalo_l"
+# SHA-256 of the files in the official InsightFace "buffalo_l" release, checked before they are loaded.
+MODEL_HASHES = {
+    "1k3d68.onnx": "df5c06b8a0c12e422b2ed8947b8869faa4105387f199c477af038aa01f9a45cc",
+    "2d106det.onnx": "f001b856447c413801ef5c42091ed0cd516fcd21f2d6b79635b1e733a7109dbf",
+    "det_10g.onnx": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+    "genderage.onnx": "4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb",
+    "w600k_r50.onnx": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+}
 
 
 class GraphError(Exception):
@@ -34,6 +47,8 @@ class OneDrive:
         self.auth = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0"
         self.http = session or requests.Session()
         self.token = None
+        self._refresh_lock = threading.Lock()
+        self._pause_until = 0.0  # shared, so throttling slows every download
 
     # Sign-in (device code flow)
 
@@ -86,17 +101,26 @@ class OneDrive:
     # Graph requests
 
     def request(self, method, url, **kwargs):
-        if not url.startswith("https://"):
+        if url.startswith("/"):
             url = GRAPH + url
+        if not url.startswith(GRAPH + "/"):  # never send the access token anywhere else
+            raise ValueError(f"refusing to send credentials to {url[:60]}")
         refreshed = False
-        for attempt in range(5):
-            response = self.http.request(method, url, headers={"Authorization": f"Bearer {self.token}"},
+        for attempt in range(8):
+            time.sleep(max(0.0, self._pause_until - time.time()))
+            token = self.token
+            response = self.http.request(method, url, headers={"Authorization": f"Bearer {token}"},
                                          timeout=120, **kwargs)
             if response.status_code == 401 and not refreshed:
                 refreshed = True
-                self.sign_in()
+                with self._refresh_lock:
+                    if self.token == token:  # not already renewed by another download
+                        self.sign_in()
             elif response.status_code in (429, 502, 503, 504):
-                time.sleep(int(response.headers.get("Retry-After", 2 ** attempt)))
+                wait = int(response.headers.get("Retry-After", min(2 ** attempt, 60)))
+                self._pause_until = max(self._pause_until, time.time() + wait)
+                if response.status_code == 429:
+                    print(f"  OneDrive asked to slow down; waiting {wait}s", flush=True)
             else:
                 break
         if response.status_code >= 400:
@@ -148,18 +172,18 @@ class OneDrive:
     def picture(self, item_id):
         """Return a large JPEG rendering of a photo (works for HEIC too)."""
         try:
-            return self.request("GET", f"/me/drive/items/{item_id}/thumbnails/0/c1600x1600/content").content
+            return self.request("GET", f"/me/drive/items/{quote(item_id, safe='!')}/thumbnails/0/c1600x1600/content").content
         except GraphError as error:
             if error.status != 404:
                 raise
-            return self.request("GET", f"/me/drive/items/{item_id}/content").content
+            return self.request("GET", f"/me/drive/items/{quote(item_id, safe='!')}/content").content
 
     def item(self, item_id):
-        return self.request("GET", f"/me/drive/items/{item_id}?$select=id,name,parentReference").json()
+        return self.request("GET", f"/me/drive/items/{quote(item_id, safe='!')}?$select=id,name,parentReference").json()
 
     def move(self, item_id, parent_id, name):
         """Move an item on the server. Renames it if the name is already taken."""
-        url = f"/me/drive/items/{item_id}"
+        url = f"/me/drive/items/{quote(item_id, safe='!')}"
         body = {"parentReference": {"id": parent_id}, "name": name}
         try:
             self.request("PATCH", url, json=body)
@@ -170,11 +194,27 @@ class OneDrive:
             self.request("PATCH", url, json={**body, "name": f"{stem} ({item_id[-6:]}){suffix}"})
 
 
-class FaceEngine:
-    def __init__(self, model="buffalo_l"):
-        from insightface.app import FaceAnalysis
+def verify_model(folder, expected=MODEL_HASHES):
+    """Stop unless the model folder holds exactly the expected files."""
+    found = {}
+    for file in Path(folder).glob("*.onnx"):
+        digest = hashlib.sha256()
+        with open(file, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        found[file.name] = digest.hexdigest()
+    if found != expected:
+        sys.exit(f"The face model in {folder} does not match the official release. "
+                 "Delete that folder and run again.")
 
-        self.app = FaceAnalysis(name=model, allowed_modules=["detection", "recognition"],
+
+class FaceEngine:
+    def __init__(self):
+        from insightface.app import FaceAnalysis
+        from insightface.utils.storage import ensure_available
+
+        verify_model(ensure_available("models", MODEL))
+        self.app = FaceAnalysis(name=MODEL, allowed_modules=["detection", "recognition"],
                                 providers=["CPUExecutionProvider"])
         self.app.prepare(ctx_id=-1, det_size=(640, 640))
 
@@ -215,7 +255,7 @@ def is_inside(path, parent):
 
 
 def spreadsheet_safe(text):
-    return "'" + text if text.startswith(("=", "+", "-", "@")) else text
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
 def load_references(engine, folder):
@@ -254,7 +294,31 @@ def resume_state(report, restart=False):
     return checked
 
 
-def scan(drive, engine, references, folders, report, threshold, maybe, restart=False):
+def fetch_ahead(drive, photos, workers):
+    """Download several photos at once, yielding (path, item, download) in the original order."""
+    pool = ThreadPoolExecutor(max_workers=workers)
+    waiting = deque()
+    try:
+        for path, item in photos:
+            waiting.append((path, item, pool.submit(drive.picture, item["id"])))
+            if len(waiting) >= workers * 2:  # limits how many photos sit in memory
+                yield waiting.popleft()
+        while waiting:
+            yield waiting.popleft()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def unchecked(drive, folders, done):
+    queued = set()
+    for folder in folders:
+        for path, item in drive.images(drive.folder(folder)["id"], folder.strip("/")):
+            if item["id"] not in done and item["id"] not in queued:
+                queued.add(item["id"])
+                yield path, item
+
+
+def scan(drive, engine, references, folders, report, threshold, maybe, restart=False, workers=8):
     """Check photos folder by folder, saving after each one so a stopped scan can resume."""
     done = resume_state(report, restart)
     if done:
@@ -266,39 +330,37 @@ def scan(drive, engine, references, folders, report, threshold, maybe, restart=F
     needs_newline = not Path(report).read_bytes().endswith(b"\n")
     checked = listed = failed = 0
     current = None
+    started = time.time()
     with open(report, "a", newline="", encoding="utf-8") as handle, \
             open(progress_file(report), "a", encoding="utf-8") as progress:
         if needs_newline:
             handle.write("\n")
         writer = csv.DictWriter(handle, fieldnames=REPORT_FIELDS)
-        for folder in folders:
-            for path, item in drive.images(drive.folder(folder)["id"], folder.strip("/")):
-                if item["id"] in done:
-                    continue
-                if path.rpartition("/")[0] != current:
-                    current = path.rpartition("/")[0]
-                    print(f"Folder: {current or '/'}", flush=True)
-                try:
-                    image = engine.decode(drive.picture(item["id"]))
-                    if image is None:
-                        raise ValueError("could not read image")
-                    score = best_score(references, engine.embeddings(image))
-                except (GraphError, ValueError, requests.RequestException) as error:
-                    failed += 1
-                    print(f"  could not check {path}: {error}")
-                    continue
-                checked += 1
-                answer = decide(score, threshold, maybe)
-                if answer:
-                    listed += 1
-                    writer.writerow({"move": answer, "score": f"{score:.3f}", "path": spreadsheet_safe(path),
-                                     "link": item.get("webUrl", ""), "id": item["id"]})
-                    handle.flush()
-                progress.write(item["id"] + "\n")
-                progress.flush()
-                done.add(item["id"])
-                if checked % 25 == 0:
-                    print(f"  checked {checked}, listed {listed}", flush=True)
+        for path, item, download in fetch_ahead(drive, unchecked(drive, folders, done), workers):
+            if path.rpartition("/")[0] != current:
+                current = path.rpartition("/")[0]
+                print(f"Folder: {current or '/'}", flush=True)
+            try:
+                image = engine.decode(download.result())
+                if image is None:
+                    raise ValueError("could not read image")
+                score = best_score(references, engine.embeddings(image))
+            except (GraphError, ValueError, requests.RequestException) as error:
+                failed += 1
+                print(f"  could not check {path}: {error}")
+                continue
+            checked += 1
+            answer = decide(score, threshold, maybe)
+            if answer:
+                listed += 1
+                writer.writerow({"move": answer, "score": f"{score:.3f}", "path": spreadsheet_safe(path),
+                                 "link": item.get("webUrl", ""), "id": item["id"]})
+                handle.flush()
+            progress.write(item["id"] + "\n")
+            progress.flush()
+            if checked % 25 == 0:
+                rate = checked / (time.time() - started)
+                print(f"  checked {checked}, listed {listed}, {rate:.1f} photos a second", flush=True)
     return checked, listed, failed
 
 
@@ -357,6 +419,8 @@ def parse_args(argv=None):
     find.add_argument("--faces", required=True, help="local folder with photos of the person")
     find.add_argument("--folder", required=True, action="append", help="OneDrive folder to search (repeatable)")
     find.add_argument("--report", default="matches.csv")
+    find.add_argument("--workers", type=int, default=8, choices=range(1, 17), metavar="1-16",
+                      help="photos to download at once (default 8)")
     find.add_argument("--restart", action="store_true", help="forget saved progress and check everything again")
     find.add_argument("--threshold", type=float, default=0.45, help="similarity to mark 'yes' (default 0.45)")
     find.add_argument("--maybe", type=float, default=0.35, help="similarity to list for review (default 0.35)")
@@ -381,6 +445,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    os.umask(0o077)  # reports and logs are readable by you only
     drive = OneDrive(args.client_id, args.tenant)
 
     if args.command == "sign-out":
@@ -395,7 +460,7 @@ def main(argv=None):
         drive.sign_in()
         try:
             checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
-                                           args.threshold, args.maybe, args.restart)
+                                           args.threshold, args.maybe, args.restart, args.workers)
         except KeyboardInterrupt:
             sys.exit("\nStopped. Progress is saved; run the same command to carry on.")
         print(f"Checked {checked} photos, listed {listed}, could not check {failed}.")

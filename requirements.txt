@@ -1,6 +1,6 @@
 insightface==2.2
-onnxruntime
-numpy
-opencv-python-headless
-requests
-keyring
+onnxruntime==1.32.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+requests==2.34.2
+keyring==25.7.0

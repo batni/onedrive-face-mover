@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 990" width="1200" height="990" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
 <title>onedrive-face-mover architecture</title>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
-<rect width="1200" height="760" fill="#ffffff"/>
+<rect width="1200" height="990" fill="#ffffff"/>
 <text x="30" y="44" font-size="26" fill="#0f172a" font-weight="700" text-anchor="start">onedrive-face-mover</text>
 <text x="30" y="68" font-size="14" fill="#475569" font-weight="400" text-anchor="start">Find one person’s photos in OneDrive and move them, with face recognition on your own computer</text>
 <rect x="30" y="90" width="730" height="640" rx="18" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
@@ -15,7 +15,7 @@
 <rect x="330" y="130" width="260" height="100" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
 <text x="460.0" y="164.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">Face engine</text>
 <text x="460.0" y="184.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">InsightFace buffalo_l, on CPU</text>
-<text x="460.0" y="202.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">detect faces, compare them</text>
+<text x="460.0" y="202.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">SCRFD finds, ArcFace compares</text>
 <rect x="330" y="300" width="260" height="140" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
 <text x="460.0" y="345.0" font-size="15" fill="#0f172a" font-weight="600" text-anchor="middle">face_mover.py</text>
 <text x="460.0" y="365.0" font-size="12.5" fill="#475569" font-weight="400" text-anchor="middle">scan: find matches</text>
@@ -69,4 +69,19 @@
 <text x="1020" y="609" font-size="12" fill="#475569" font-weight="400" text-anchor="start">moved inside OneDrive</text>
 <rect x="60" y="660" width="680" height="46" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
 <text x="400" y="688" font-size="13.5" fill="#065f46" font-weight="600" text-anchor="middle">OneDrive photos are never written to disk. No photo or face data goes to any other service.</text>
+<rect x="30" y="750" width="560" height="195" rx="12" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="50" y="778" font-size="13" fill="#6d28d9" font-weight="700" text-anchor="start">THE MODEL: InsightFace buffalo_l</text>
+<text x="50" y="806" font-size="13" fill="#475569" font-weight="400" text-anchor="start">1. SCRFD-10GF finds each face in a photo</text>
+<text x="50" y="832" font-size="13" fill="#475569" font-weight="400" text-anchor="start">2. ResNet50 (ArcFace loss, trained on WebFace600K) describes it</text>
+<text x="50" y="858" font-size="13" fill="#475569" font-weight="400" text-anchor="start">3. Similarity to your reference faces: 0.45 or more is a match</text>
+<text x="50" y="884" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Authors report 99.83% on the LFW benchmark; everyday photos do worse</text>
+<text x="50" y="910" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Models are for non-commercial research use only</text>
+<rect x="610" y="750" width="560" height="195" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+<text x="630" y="778" font-size="13" fill="#065f46" font-weight="700" text-anchor="start">SECURITY</text>
+<text x="630" y="806" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Model files checked by SHA-256 before loading</text>
+<text x="630" y="832" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Access token sent only to Microsoft Graph, over HTTPS</text>
+<text x="630" y="858" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Sign-in kept in the system keychain</text>
+<text x="630" y="884" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Reports readable by you only, and ignored by git</text>
+<text x="630" y="910" font-size="13" fill="#475569" font-weight="400" text-anchor="start">Files.ReadWrite covers all OneDrive files: sign out when done</text>
+<text x="30" y="972" font-size="12" fill="#475569" font-weight="400" text-anchor="start">Credit: InsightFace (github.com/deepinsight/insightface) · ArcFace: Deng, Guo, Xue, Zafeiriou, CVPR 2019 · SCRFD: Guo, Deng, Lattas, Zafeiriou, ICLR 2022</text>
 </svg>
