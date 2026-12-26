@@ -9,6 +9,22 @@ Find one person's photos in your personal OneDrive and move them to another fold
 
 ![How it works](docs/architecture.svg)
 
+## How it works
+
+1. Each face in your example photos is turned into a list of 512 numbers, a kind of fingerprint.
+2. The scan walks your OneDrive folder by folder and downloads a preview of each photo into memory.
+3. Every face in a preview gets the same kind of fingerprint and is compared with your examples.
+   The closest comparison is the photo's score, so group photos are covered.
+4. The score decides what happens. It measures likeness; it is not a percentage of certainty.
+
+| Score | In the report | On `move` |
+|---|---|---|
+| 0.45 or higher | `yes` | moved |
+| 0.35 to 0.45 | `no` (a possible match) | stays unless you change it to `yes` |
+| below 0.35, or no face | not listed | stays |
+
+The model is already trained. Your photos do not change it.
+
 ## Setup
 
 Needs Python 3.10 to 3.13 and about 300 MB for the face model, downloaded on first run.
@@ -47,13 +63,9 @@ running the same command again carries on where it left off, keeping your edits 
 picks up photos added since. After changing the reference photos or thresholds, add `--restart` to check
 everything again (this replaces the report).
 
-**Learning from what you moved:** add `--learn-from "Set aside" --restart` to a later scan. Faces there that
-match your original photos become extra examples, which can find other years or angles. Nothing is saved
-and the model is not retrained. A wrongly approved photo can pull in more of the wrong person, so review
-the report each time.
-
 3. Open `matches.csv`. `yes` rows are confident matches; `no` rows are possible ones. Each has a link to view the photo in OneDrive. Change the `move` column as needed.
-4. Move them. Their folders are recreated inside the destination, so `Pictures/Trip/a.jpg` becomes\n   `Set aside/Pictures/Trip/a.jpg`. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
+4. Move them. Their folders are recreated inside the destination, so `Pictures/Trip/a.jpg` becomes
+   `Set aside/Pictures/Trip/a.jpg`. `--not-inside` stops you choosing a destination that is still within the folder you are cleaning.
 
 ```bash
 python face_mover.py move --to "Set aside" --not-inside Pictures
@@ -67,12 +79,20 @@ python face_mover.py undo
 
 `matches.csv` and `moved.csv` contain your file names and links. Keep them private and delete them when done.
 
+## After the first move
+
+**Learning from what you moved:** add `--learn-from "Set aside" --restart` to a later scan. Faces there that
+match your original photos become extra examples, which can find other years or angles. Nothing is saved
+and the model is not retrained. A wrongly approved photo can pull in more of the wrong person, so review
+the report each time.
+
 ## Limits
 
 - Face matching makes mistakes. Side views, blur, small faces in group shots and large age gaps can be missed, and look-alikes can match. Review the report.
 - Photos where no face is visible are never matched. Videos are not checked.
 - Tune with `--threshold` (higher is stricter, default 0.45) and `--maybe` (default 0.35).
-- A large library takes hours. Eight photos are downloaded at once (`--workers`, 1 to 16); if OneDrive\n  asks it to slow down, every download waits. The scan prints its speed as it goes.
+- A large library takes hours, so keep the computer awake (on a Mac, put `caffeinate -i` before the command). Eight photos are downloaded at once (`--workers`, 1 to 16); if OneDrive
+  asks it to slow down, every download waits. The scan prints its speed as it goes.
 - Work or school accounts are not tested.
 
 ## Tests
