@@ -7,7 +7,9 @@ checked and are never written to disk.
 import argparse
 import csv
 import hashlib
+import io
 import os
+import re
 import sys
 import threading
 import time
@@ -42,8 +44,10 @@ class GraphError(Exception):
 
 
 class OneDrive:
-    def __init__(self, client_id, tenant="consumers", session=None):
+    def __init__(self, client_id, tenant="consumers", session=None, profile=None):
         self.client_id = client_id
+        # Each profile keeps its own sign-in in the keychain.
+        self.account = f"{client_id}:{profile}" if profile else client_id
         self.auth = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0"
         self.http = session or requests.Session()
         self.token = None
@@ -61,12 +65,12 @@ class OneDrive:
 
         self.token = body["access_token"]
         if "refresh_token" in body:
-            keyring.set_password(KEYRING, self.client_id, body["refresh_token"])
+            keyring.set_password(KEYRING, self.account, body["refresh_token"])
 
     def sign_in(self):
         import keyring
 
-        saved = keyring.get_password(KEYRING, self.client_id)
+        saved = keyring.get_password(KEYRING, self.account)
         if saved:
             body = self._token_request({"grant_type": "refresh_token", "refresh_token": saved, "scope": SCOPE})
             if "access_token" in body:
@@ -95,8 +99,8 @@ class OneDrive:
     def sign_out(self):
         import keyring
 
-        if keyring.get_password(KEYRING, self.client_id):
-            keyring.delete_password(KEYRING, self.client_id)
+        if keyring.get_password(KEYRING, self.account):
+            keyring.delete_password(KEYRING, self.account)
 
     # Graph requests
 
@@ -178,6 +182,21 @@ class OneDrive:
                 raise
             return self.request("GET", f"/me/drive/items/{quote(item_id, safe='!')}/content").content
 
+    def read_file(self, path):
+        """Return a file's contents, or None if it does not exist."""
+        try:
+            item = self.request("GET", self._by_path(path)).json()
+        except GraphError as error:
+            if error.status != 404:
+                raise
+            return None
+        return self.request("GET", f"/me/drive/items/{quote(item['id'], safe='!')}/content").content
+
+    def write_file(self, folder, name, data):
+        """Create or replace a small file, creating the folder if needed."""
+        folder_id = quote(self.ensure_folder(folder)["id"], safe="!")
+        self.request("PUT", f"/me/drive/items/{folder_id}:/{quote(name)}:/content", data=data)
+
     def item(self, item_id):
         return self.request("GET", f"/me/drive/items/{quote(item_id, safe='!')}?$select=id,name,parentReference").json()
 
@@ -258,22 +277,54 @@ def spreadsheet_safe(text):
     return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-def load_references(engine, folder):
-    references = []
+def local_photos(folder):
+    """Yield (name, contents) for the photos in a folder on this computer."""
     for file in sorted(Path(folder).iterdir()):
-        if file.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        image = engine.decode(file.read_bytes())
+        if file.suffix.lower() in IMAGE_EXTENSIONS:
+            yield file.name, file.read_bytes()
+
+
+def onedrive_photos(drive, folder):
+    """Yield (name, contents) for the photos in a OneDrive folder, without saving them."""
+    for path, item in drive.images(drive.folder(folder)["id"], folder.strip("/")):
+        yield path, drive.picture(item["id"])
+
+
+def load_references(engine, photos):
+    references = []
+    for name, data in photos:
+        image = engine.decode(data)
         faces = [] if image is None else engine.faces(image)
         if not faces:
-            print(f"  no usable face in {file.name}, skipped")
+            print(f"  no usable face in {name}, skipped")
             continue
         if len(faces) > 1:
-            print(f"  {file.name} has {len(faces)} faces; using the largest. Crop it if that is the wrong person.")
+            print(f"  {name} has {len(faces)} faces; using the largest. Crop it if that is the wrong person.")
         references.append(faces[0].normed_embedding)
     if not references:
-        sys.exit("No reference faces found. Use clear JPEG or PNG photos of the person.")
+        sys.exit("No reference faces found. Use clear photos of the person.")
     return references
+
+
+def apply_review(report, reviewed, unlisted=None):
+    """Copy the 'move' choices from a reviewed copy of the report onto the local one.
+
+    Only the 'move' column is taken, and only for photos the scan itself listed, so editing the
+    shared copy can never make the tool touch any other file. Rows missing from the reviewed copy
+    keep their value, or become `unlisted` if that is given.
+    """
+    reader = csv.DictReader(io.StringIO(reviewed.decode("utf-8-sig", errors="replace")))
+    if not {"id", "move"} <= set(reader.fieldnames or []):
+        sys.exit("The reviewed list has no 'move' and 'id' columns. Save it as a comma-separated CSV.")
+    choices = {row["id"]: (row["move"] or "").strip().lower() for row in reader}
+    rows = read_rows(report)
+    for row in rows:
+        row["move"] = choices.get(row["id"], unlisted or row["move"])
+    with open(report, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=REPORT_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
 
 
 def progress_file(report):
@@ -450,84 +501,136 @@ def undo(drive, rows):
     return restored, failed
 
 
+def profile_name(text):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        raise argparse.ArgumentTypeError("use letters, numbers, '-' or '_'")
+    return text
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--client-id", default=os.environ.get("ONEDRIVE_CLIENT_ID"),
                         help="Microsoft app (client) ID, or set ONEDRIVE_CLIENT_ID")
     parser.add_argument("--tenant", default="consumers", help="default: consumers (personal accounts)")
     commands = parser.add_subparsers(dest="command", required=True)
+    person = argparse.ArgumentParser(add_help=False)
+    person.add_argument("--profile", type=profile_name,
+                        help="keep a separate sign-in and reports, for example one per friend")
 
-    find = commands.add_parser("scan", help="list matching photos in a report; changes nothing")
-    find.add_argument("--faces", required=True, help="local folder with photos of the person")
+    commands.add_parser("sign-in", parents=[person], help="sign in and save it, without doing anything else")
+
+    find = commands.add_parser("scan", parents=[person], help="list matching photos in a report; moves nothing")
+    source = find.add_mutually_exclusive_group(required=True)
+    source.add_argument("--faces", help="folder on this computer with photos of the person")
+    source.add_argument("--faces-from", help="OneDrive folder with photos of the person")
     find.add_argument("--folder", required=True, action="append", help="OneDrive folder to search (repeatable)")
+    find.add_argument("--share", metavar="FOLDER", help="put the report in this OneDrive folder for review")
     find.add_argument("--learn-from", action="append", default=[], metavar="FOLDER",
                       help="OneDrive folder of photos already set aside, used as extra examples (repeatable)")
-    find.add_argument("--report", default="matches.csv")
+    find.add_argument("--report", help="default matches.csv")
     find.add_argument("--workers", type=int, default=8, choices=range(1, 17), metavar="1-16",
                       help="photos to download at once (default 8)")
     find.add_argument("--restart", action="store_true", help="forget saved progress and check everything again")
     find.add_argument("--threshold", type=float, default=0.45, help="similarity to mark 'yes' (default 0.45)")
     find.add_argument("--maybe", type=float, default=0.35, help="similarity to list for review (default 0.35)")
 
-    move = commands.add_parser("move", help="move the photos marked 'yes' in the report")
-    move.add_argument("--report", default="matches.csv")
+    move = commands.add_parser("move", parents=[person], help="move the photos marked 'yes' in the report")
+    move.add_argument("--report", help="default matches.csv")
+    move.add_argument("--share", metavar="FOLDER", help="use the choices in the reviewed report in this folder")
     move.add_argument("--to", required=True, help="destination OneDrive folder; source folders are recreated inside it")
     move.add_argument("--not-inside", action="append", default=[], help="refuse a destination inside this folder")
-    move.add_argument("--undo-log", default="moved.csv")
+    move.add_argument("--undo-log", help="default moved.csv")
     move.add_argument("--yes", action="store_true", help="do not ask for confirmation")
 
-    back = commands.add_parser("undo", help="put moved photos back")
-    back.add_argument("--undo-log", default="moved.csv")
+    back = commands.add_parser("undo", parents=[person], help="put moved photos back")
+    back.add_argument("--undo-log", help="default moved.csv")
 
-    commands.add_parser("sign-out", help="forget the saved sign-in")
+    commands.add_parser("sign-out", parents=[person], help="forget the saved sign-in")
 
     args = parser.parse_args(argv)
     if not args.client_id:
         parser.error("set --client-id or ONEDRIVE_CLIENT_ID (see README)")
+    folder = Path("profiles", args.profile) if args.profile else Path()
+    for name, default in (("report", "matches.csv"), ("undo_log", "moved.csv")):
+        if getattr(args, name, "") is None:
+            setattr(args, name, str(folder / default))
     return args
+
+
+def run_scan(drive, args):
+    for folder in args.folder:
+        if args.faces_from and is_inside(args.faces_from, folder):
+            sys.exit(f"Keep the example photos outside '{folder}', or they would be moved too.")
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    engine = FaceEngine()
+    if args.faces:
+        references = load_references(engine, local_photos(args.faces))
+        drive.sign_in()
+    else:
+        drive.sign_in()
+        references = load_references(engine, onedrive_photos(drive, args.faces_from))
+    print(f"Using {len(references)} reference face(s).")
+
+    name = os.path.basename(args.report)
+    shared = drive.read_file(f"{args.share}/{name}") if args.share else None
+    if shared and os.path.exists(args.report) and not args.restart:
+        apply_review(args.report, shared)  # keep choices already made
+    try:
+        if args.learn_from:
+            extra = learn(drive, engine, references, args.learn_from, args.threshold, args.workers)
+            print(f"Learned {len(extra)} more example face(s).")
+            references = references + extra
+        checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
+                                       args.threshold, args.maybe, args.restart, args.workers)
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. Progress is saved; run the same command to carry on.")
+    print(f"Checked {checked} photos, listed {listed}, could not check {failed}.")
+    if args.share:
+        drive.write_file(args.share, name, Path(args.report).read_bytes())
+        print(f"Put {name} in the OneDrive folder '{args.share}'. After it is reviewed, run move with --share.")
+    else:
+        print(f"Review {args.report}, set the 'move' column to yes or no, then run: move --to <folder>")
+
+
+def run_move(drive, args):
+    for folder in args.not_inside:
+        if is_inside(args.to, folder):
+            sys.exit(f"Destination '{args.to}' is inside '{folder}'. Choose a folder outside it.")
+    if args.share:
+        drive.sign_in()
+        name = os.path.basename(args.report)
+        shared = drive.read_file(f"{args.share}/{name}")
+        if shared is None:
+            sys.exit(f"There is no {name} in '{args.share}'.")
+        rows = apply_review(args.report, shared, unlisted="no")
+    else:
+        rows = read_rows(args.report)
+    chosen = [row for row in rows if row["move"].strip().lower() == "yes"]
+    if not chosen:
+        sys.exit("Nothing is marked 'yes' in the report.")
+    if not args.yes and input(f"Move {len(chosen)} photo(s) to '{args.to}'? Type yes: ").strip() != "yes":
+        sys.exit("Nothing moved.")
+    if not args.share:
+        drive.sign_in()
+    moved, failed = move_listed(drive, rows, args.to, args.undo_log)
+    print(f"Moved {moved}, failed {failed}. To reverse this: undo --undo-log {args.undo_log}")
 
 
 def main(argv=None):
     args = parse_args(argv)
     os.umask(0o077)  # reports and logs are readable by you only
-    drive = OneDrive(args.client_id, args.tenant)
+    drive = OneDrive(args.client_id, args.tenant, profile=args.profile)
 
-    if args.command == "sign-out":
+    if args.command == "sign-in":
+        drive.sign_in()
+        print("Signed in.")
+    elif args.command == "sign-out":
         drive.sign_out()
         print("Signed out.")
-        return
-
-    if args.command == "scan":
-        engine = FaceEngine()
-        references = load_references(engine, args.faces)
-        print(f"Using {len(references)} reference face(s).")
-        drive.sign_in()
-        try:
-            if args.learn_from:
-                extra = learn(drive, engine, references, args.learn_from, args.threshold, args.workers)
-                print(f"Learned {len(extra)} more example face(s).")
-                references = references + extra
-            checked, listed, failed = scan(drive, engine, references, args.folder, args.report,
-                                           args.threshold, args.maybe, args.restart, args.workers)
-        except KeyboardInterrupt:
-            sys.exit("\nStopped. Progress is saved; run the same command to carry on.")
-        print(f"Checked {checked} photos, listed {listed}, could not check {failed}.")
-        print(f"Review {args.report}, set the 'move' column to yes or no, then run: move --to <folder>")
-
+    elif args.command == "scan":
+        run_scan(drive, args)
     elif args.command == "move":
-        rows = read_rows(args.report)
-        chosen = [row for row in rows if row["move"].strip().lower() == "yes"]
-        for folder in args.not_inside:
-            if is_inside(args.to, folder):
-                sys.exit(f"Destination '{args.to}' is inside '{folder}'. Choose a folder outside it.")
-        if not chosen:
-            sys.exit("Nothing is marked 'yes' in the report.")
-        if not args.yes and input(f"Move {len(chosen)} photo(s) to '{args.to}'? Type yes: ").strip() != "yes":
-            sys.exit("Nothing moved.")
-        drive.sign_in()
-        moved, failed = move_listed(drive, rows, args.to, args.undo_log)
-        print(f"Moved {moved}, failed {failed}. To reverse this: undo --undo-log {args.undo_log}")
-
+        run_move(drive, args)
     else:
         rows = read_rows(args.undo_log)
         drive.sign_in()

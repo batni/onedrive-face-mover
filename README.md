@@ -86,6 +86,11 @@ match your original photos become extra examples, which can find other years or 
 and the model is not retrained. A wrongly approved photo can pull in more of the wrong person, so review
 the report each time.
 
+## Running it for friends
+
+You can run it for someone else without them installing anything: they put example photos in their OneDrive,
+sign in once with a code, and review the match list there. See [docs/FRIENDS.md](docs/FRIENDS.md).
+
 ## Limits
 
 - Face matching makes mistakes. Side views, blur, small faces in group shots and large age gaps can be missed, and look-alikes can match. Review the report.

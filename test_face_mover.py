@@ -48,7 +48,7 @@ class FakeDrive:
         item = self.items[item_id]
         return self.path(item["parent"]) + "/" + quote(item["name"])
 
-    def request(self, method, url, headers=None, timeout=None, json=None):
+    def request(self, method, url, headers=None, timeout=None, json=None, data=None):
         path = url.replace(fm.GRAPH, "").split("?")[0]
         if path.startswith("/me/drive/root"):
             current = "root"
@@ -59,6 +59,11 @@ class FakeDrive:
                 current = match[0]
             return Response(200, self.view(current))
         item_id, _, rest = path[len("/me/drive/items/"):].partition("/")
+        item_id = unquote(item_id)
+        if method == "PUT":
+            folder, name = item_id.rstrip(":"), unquote(rest.split(":")[0])
+            self.add(f"{folder}>{name}", name, folder, data=data)
+            return Response(201, self.view(f"{folder}>{name}"))
         if method == "PATCH":
             parent, name = json["parentReference"]["id"], json["name"]
             if any(self.items[i]["name"] == name for i in self.children(parent) if i != item_id):
@@ -173,6 +178,33 @@ class ToolTest(unittest.TestCase):
         fake.request = throttle_once
         self.assertEqual(drive.folder("Pics")["id"], "pics")
         self.assertEqual(len(calls), 2)
+
+    def test_review_in_onedrive_changes_only_the_move_column(self):
+        fake, drive = sample_drive()
+        self.scan(drive)
+        drive.write_file("FaceMover", "matches.csv", Path(self.report).read_bytes())
+        self.assertEqual(fake.path("root>FaceMover"), "/FaceMover")
+        edited = ("move,id\n" "no,aaaaaa\n" "yes,cccccc\n").encode()  # cccccc was never listed
+        drive.write_file("FaceMover", "matches.csv", edited)
+        rows = fm.apply_review(self.report, drive.read_file("FaceMover/matches.csv"), unlisted="no")
+        self.assertEqual([(r["id"], r["move"]) for r in rows], [("aaaaaa", "no"), ("bbbbbb", "no")])
+        self.assertIsNone(drive.read_file("FaceMover/nothing.csv"))
+
+    def test_a_badly_saved_review_is_refused(self):
+        fake, drive = sample_drive()
+        self.scan(drive)
+        with self.assertRaises(SystemExit):
+            fm.apply_review(self.report, b"move;id\nyes;aaaaaa\n")
+
+    def test_profiles_keep_sign_ins_and_reports_apart(self):
+        base = ["--client-id", "app", "scan", "--faces-from", "FaceMover/faces", "--folder", "Pictures"]
+        mine, friend = fm.parse_args(base), fm.parse_args(base + ["--profile", "friend1"])
+        self.assertEqual(mine.report, "matches.csv")
+        self.assertEqual(friend.report, os.path.join("profiles", "friend1", "matches.csv"))
+        self.assertEqual(fm.OneDrive("app").account, "app")
+        self.assertEqual(fm.OneDrive("app", profile="friend1").account, "app:friend1")
+        with self.assertRaises(SystemExit):
+            fm.parse_args(base + ["--profile", "../x"])
 
     def test_learns_only_faces_close_to_the_originals(self):
         import numpy as np
