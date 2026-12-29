@@ -98,6 +98,9 @@ sign in once with a code, and review the match list there. See [docs/FRIENDS.md]
 - Tune with `--threshold` (higher is stricter, default 0.45) and `--maybe` (default 0.35).
 - A large library takes hours, so keep the computer awake (on a Mac, put `caffeinate -i` before the command). Eight photos are downloaded at once (`--workers`, 1 to 16); if OneDrive
   asks it to slow down, every download waits. The scan prints its speed as it goes.
+- **How long it takes:** in one run on an Apple M5 Pro, scanning ran at about 3.5-4.3 photos a second with
+  `--workers 16`. Moving 3,158 matches took just under 3 hours (about 18 a minute), because photos move one at a
+  time. Your speed will depend on your computer, connection and OneDrive's limits.
 - Work or school accounts are not tested.
 
 ## Tests
